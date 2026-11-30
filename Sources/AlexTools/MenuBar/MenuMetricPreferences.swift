@@ -16,6 +16,7 @@ enum MenuMetricPreferences {
     static let enabledKey = "menuBar.metrics"
     static let visibilityKey = "menuBar.visibility"
     static let readingsKey = "menuBar.processorReadings"
+    static let thresholdsKey = "menuBar.metricThresholds"
 
     static func migrate(in defaults: UserDefaults) {
         var enabled = Set(defaults.stringArray(forKey: enabledKey) ?? [])

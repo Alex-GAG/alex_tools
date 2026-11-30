@@ -158,11 +158,11 @@ struct MenuBarSettingsView: View {
     private func metricCard(_ metric: MenuMetric) -> some View {
         let enabled = controller.enabledMetrics.contains(metric.id)
         let format = controller.readings(for: metric)
-        let active = metric.isActive(controller.values, showing: format)
+        let mode = controller.mode(for: metric)
         let reading = metric.reading(controller.values, showing: format)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
-                symbol(metric.icon, tint: active ? Palette.teal : Palette.violet)
+                symbol(metric.icon, tint: severityColor(controller.severity(for: metric)))
                 Spacer()
                 Toggle("Показать в строке меню: \(metric.title)", isOn: Binding(
                     get: { enabled }, set: { controller.setMetric(metric, enabled: $0) }
@@ -176,24 +176,99 @@ struct MenuBarSettingsView: View {
                     .foregroundStyle(reading == nil ? Color.secondary : Color.primary)
             }
             if metric.isProcessor {
-                Picker("Показания \(metric.shortTitle)", selection: Binding(
-                    get: { controller.readings(for: metric) }, set: { controller.setReadings($0, for: metric) }
-                )) {
-                    ForEach(ProcessorReadings.allCases) { option in Text(option.title).tag(option) }
-                }
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .labelsHidden()
+                readingsPicker(for: metric)
             }
             policyPicker("Видимость: \(metric.title)", selection: Binding(
                 get: { controller.mode(for: metric) }, set: { controller.setMode($0, for: metric) }
-            ))
+            ), forMetrics: true)
             .disabled(!enabled)
-            .help(metric.activityDescription(showing: format))
+            if mode == .active {
+                metricConditions(metric, format: format).disabled(!enabled)
+            }
         }
         .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .modifier(Surface())
+    }
+
+    private func readingsPicker(for metric: MenuMetric) -> some View {
+        let picker = Picker("Показания \(metric.shortTitle)", selection: Binding(
+            get: { controller.readings(for: metric) }, set: { controller.setReadings($0, for: metric) }
+        )) {
+            ForEach(ProcessorReadings.allCases) { option in Text(option.title).tag(option) }
+        }
+        return ViewThatFits(in: .horizontal) {
+            picker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+            picker.pickerStyle(.menu)
+        }
+        .controlSize(.small)
+        .labelsHidden()
+    }
+
+    private func metricConditions(_ metric: MenuMetric, format: ProcessorReadings) -> some View {
+        let signals = metric.signals(showing: format)
+        return VStack(alignment: .leading, spacing: 7) {
+            Divider()
+            Grid(alignment: .leading, horizontalSpacing: 7, verticalSpacing: 5) {
+                GridRow {
+                    Text("От")
+                    ForEach(signals) { signal in
+                        Text(signal.title).lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                }
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+                ForEach(MetricSeverity.allCases, id: \.self) { level in
+                    GridRow {
+                        HStack(spacing: 4) {
+                            Circle().fill(severityColor(level)).frame(width: 5, height: 5)
+                                .accessibilityHidden(true)
+                            Text(level.title).font(.caption)
+                        }
+                        ForEach(signals) { signal in
+                            thresholdControl(metric, signal: signal, level: level)
+                        }
+                    }
+                }
+            }
+            if signals.count == 2 {
+                Text("Достаточно одного условия.").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func thresholdControl(_ metric: MenuMetric, signal: MetricSignal, level: MetricSeverity) -> some View {
+        let label = "\(metric.shortTitle), \(signal.title), \(level.title)"
+        let threshold = Binding(
+            get: { controller.thresholds(for: metric, signal: signal)[level] },
+            set: { controller.setThreshold($0, at: level, for: metric, signal: signal) }
+        )
+        return Group {
+            if signal == .memoryPressure {
+                Picker(label, selection: threshold) {
+                    ForEach(SystemMetrics.MemoryPressure.allCases, id: \.self) { pressure in
+                        Text(pressure.title).tag(Int(pressure.rawValue))
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 64)
+            } else {
+                TextField(label, value: threshold, format: .number.grouping(.never))
+                    .labelsHidden()
+                    .monospacedDigit()
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 55)
+            }
+        }
+        .controlSize(.small)
+    }
+
+    private func severityColor(_ severity: MetricSeverity?) -> Color {
+        switch severity {
+        case .warning: .yellow
+        case .critical: .red
+        default: Palette.violet
+        }
     }
 
     private func symbol(_ name: String, tint: Color) -> some View {
@@ -203,9 +278,11 @@ struct MenuBarSettingsView: View {
             .accessibilityHidden(true)
     }
 
-    private func policyPicker(_ label: String, selection: Binding<StatusVisibility>) -> some View {
+    private func policyPicker(_ label: String, selection: Binding<StatusVisibility>, forMetrics: Bool = false) -> some View {
         Picker(label, selection: selection) {
-            ForEach(StatusVisibility.allCases) { policy in Text(policy.title).tag(policy) }
+            ForEach(StatusVisibility.allCases) { policy in
+                Text(forMetrics && policy == .active ? "Условия" : policy.title).tag(policy)
+            }
         }
         .labelsHidden()
         .frame(width: 146)

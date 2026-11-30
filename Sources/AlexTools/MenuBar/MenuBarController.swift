@@ -24,6 +24,7 @@ final class MenuBarController: NSObject, ObservableObject {
     @Published private(set) var rules: [String: String]
     @Published private(set) var enabledMetrics: Set<String>
     @Published private var processorReadings: [String: String]
+    @Published private var metricThresholds: [MenuMetric: [MetricSignal: MetricThresholds]]
     @Published private(set) var hiddenOwners: Set<String> = []
     @Published private(set) var iconPanelScope: MenuBarIconScope?
     @Published private(set) var panelHiddenOwners: Set<String> = []
@@ -39,6 +40,7 @@ final class MenuBarController: NSObject, ObservableObject {
     private let visibility = MenuBarVisibility()
     private var metricsItem: NSStatusItem?
     private var displayedBadges: [MetricBadge] = []
+    private var displayedDarkAppearance = false
     private var sampling = false
     private var processes: [StatusProcess] = []
     private var activeUntil: [String: Date] = [:]
@@ -63,6 +65,12 @@ final class MenuBarController: NSObject, ObservableObject {
         rules = defaults.dictionary(forKey: MenuMetricPreferences.visibilityKey) as? [String: String] ?? [:]
         enabledMetrics = Set(defaults.stringArray(forKey: MenuMetricPreferences.enabledKey) ?? [])
         processorReadings = defaults.dictionary(forKey: MenuMetricPreferences.readingsKey) as? [String: String] ?? [:]
+        if let data = defaults.data(forKey: MenuMetricPreferences.thresholdsKey),
+           let thresholds = try? PropertyListDecoder().decode([MenuMetric: [MetricSignal: MetricThresholds]].self, from: data) {
+            metricThresholds = thresholds
+        } else {
+            metricThresholds = [:]
+        }
         super.init()
     }
 
@@ -109,6 +117,29 @@ final class MenuBarController: NSObject, ObservableObject {
         processorReadings[metric.id] = format.rawValue
         defaults.set(processorReadings, forKey: MenuMetricPreferences.readingsKey)
         updateStatusItems()
+    }
+
+    func thresholds(for metric: MenuMetric, signal: MetricSignal) -> MetricThresholds {
+        metricThresholds[metric]?[signal] ?? signal.defaultThresholds
+    }
+
+    func setThreshold(_ value: Int, at level: MetricSeverity, for metric: MenuMetric, signal: MetricSignal) {
+        var thresholds = thresholds(for: metric, signal: signal)
+        thresholds.set(value, at: level, for: signal)
+        metricThresholds[metric, default: [:]][signal] = thresholds
+        if let data = try? PropertyListEncoder().encode(metricThresholds) {
+            defaults.set(data, forKey: MenuMetricPreferences.thresholdsKey)
+        }
+        updateStatusItems()
+    }
+
+    func severity(for metric: MenuMetric) -> MetricSeverity? {
+        switch mode(for: metric) {
+        case .always: .normal
+        case .hidden: nil
+        case .active:
+            metric.severity(values, showing: readings(for: metric), thresholds: metricThresholds[metric] ?? [:])
+        }
     }
 
     func setMode(_ mode: StatusVisibility, for id: String) {
@@ -366,7 +397,10 @@ final class MenuBarController: NSObject, ObservableObject {
 
     private func updateStatusItems() {
         let enabled = MenuMetric.allCases.filter { enabledMetrics.contains($0.id) }
-        let hidden = Set(enabled.filter { !wantsMetricVisible($0) })
+        let levels = Dictionary(uniqueKeysWithValues: enabled.compactMap { metric in
+            severity(for: metric).map { (metric, $0) }
+        })
+        let hidden = Set(enabled.filter { levels[$0] == nil })
         let panelMetrics = iconPanelScope == nil ? [] : hidden
         if panelHiddenMetrics != panelMetrics { panelHiddenMetrics = panelMetrics }
         let visible = iconPanelScope == .all ? enabled : enabled.filter { !hidden.contains($0) }
@@ -378,17 +412,24 @@ final class MenuBarController: NSObject, ObservableObject {
         let item = metricsItem ?? makeMetricsItem()
         let badges = visible.map { metric in
             let format = readings(for: metric)
-            return MetricBadge(metric: metric, format: format, reading: metric.badgeReading(values, showing: format))
+            return MetricBadge(metric: metric, format: format, reading: metric.badgeReading(values, showing: format),
+                               severity: levels[metric] ?? .normal)
         }
-        if displayedBadges != badges {
-            let image = MetricBadge.image(for: badges)
+        let isDark = item.button?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if displayedBadges != badges || displayedDarkAppearance != isDark {
+            let image = MetricBadge.image(for: badges, darkAppearance: isDark)
             item.length = image.size.width + 1
             item.button?.image = image
             displayedBadges = badges
+            displayedDarkAppearance = isDark
         }
         let details = visible.map { metric in
             let reading = metric.reading(values, showing: readings(for: metric)) ?? "Нет данных"
-            return "\(metric.title) · \(reading)"
+            switch levels[metric] {
+            case .warning: return "\(metric.title) · \(reading) · Предупреждение"
+            case .critical: return "\(metric.title) · \(reading) · Критический уровень"
+            default: return "\(metric.title) · \(reading)"
+            }
         }
         let tooltip = details.joined(separator: "\n")
         if item.button?.toolTip != tooltip {
@@ -396,11 +437,6 @@ final class MenuBarController: NSObject, ObservableObject {
             item.button?.setAccessibilityValue(details.joined(separator: "; "))
         }
         if !item.isVisible { item.isVisible = true }
-    }
-
-    private func wantsMetricVisible(_ metric: MenuMetric) -> Bool {
-        let policy = mode(for: metric)
-        return policy == .always || (policy == .active && metric.isActive(values, showing: readings(for: metric)))
     }
 
     private func makeMetricsItem() -> NSStatusItem {

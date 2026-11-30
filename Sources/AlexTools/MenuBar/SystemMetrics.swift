@@ -11,7 +11,13 @@ struct SystemMetrics: Equatable, Sendable {
     var totalMemory: UInt64?
     var pressure: MemoryPressure?
 
-    enum MemoryPressure: Int32, Sendable {
+    var memoryPercent: Int? {
+        guard let used = usedMemory, let total = totalMemory, total > 0 else { return nil }
+        let percent = min(100, Double(used) / Double(total) * 100)
+        return Int(percent.rounded())
+    }
+
+    enum MemoryPressure: Int32, Sendable, CaseIterable {
         case normal = 1, warning = 2, critical = 4
 
         var title: String {
@@ -28,8 +34,6 @@ enum ProcessorReadings: String, CaseIterable, Identifiable {
     case usage, temperature, both
 
     var id: Self { self }
-    var showsUsage: Bool { self != .temperature }
-    var showsTemperature: Bool { self != .usage }
 
     var title: String {
         switch self {
@@ -40,7 +44,7 @@ enum ProcessorReadings: String, CaseIterable, Identifiable {
     }
 }
 
-enum MenuMetric: String, CaseIterable, Identifiable {
+enum MenuMetric: String, CaseIterable, Identifiable, Codable {
     case cpu, gpu, memory, memoryPressure
 
     var id: String { rawValue }
@@ -103,41 +107,13 @@ enum MenuMetric: String, CaseIterable, Identifiable {
             case .temperature: return temperature
             case .both: return "\(usage) \(temperature)"
             }
-        case .memory:
-            guard let used = values.usedMemory, let total = values.totalMemory, total > 0 else { return "—" }
-            let percent = min(100, Double(used) / Double(total) * 100)
-            return "\(Int(percent.rounded()))%"
+        case .memory: return values.memoryPercent.map { "\($0)%" } ?? "—"
         case .memoryPressure: return values.pressure?.title ?? "—"
         }
     }
 
-    func isActive(_ values: SystemMetrics, showing format: ProcessorReadings) -> Bool {
-        switch self {
-        case .cpu, .gpu:
-            return (format.showsUsage && (usage(values) ?? 0) >= 50) ||
-                (format.showsTemperature && (temperature(values) ?? 0) >= 75)
-        case .memory:
-            guard let used = values.usedMemory, let total = values.totalMemory, total > 0 else { return false }
-            return Double(used) / Double(total) >= 0.8
-        case .memoryPressure: return values.pressure == .warning || values.pressure == .critical
-        }
-    }
-
-    func activityDescription(showing format: ProcessorReadings) -> String {
-        switch self {
-        case .cpu, .gpu:
-            switch format {
-            case .usage: return "От 50% загрузки"
-            case .temperature: return "От 75 °C"
-            case .both: return "От 50% загрузки или от 75 °C"
-            }
-        case .memory: return "От 80% памяти"
-        case .memoryPressure: return "При повышенном давлении"
-        }
-    }
-
-    private func usage(_ values: SystemMetrics) -> Int? { self == .cpu ? values.cpu : values.gpu }
-    private func temperature(_ values: SystemMetrics) -> Int? { self == .cpu ? values.cpuTemperature : values.gpuTemperature }
+    func usage(_ values: SystemMetrics) -> Int? { self == .cpu ? values.cpu : values.gpu }
+    func temperature(_ values: SystemMetrics) -> Int? { self == .cpu ? values.cpuTemperature : values.gpuTemperature }
 }
 
 actor SystemMetricsSampler {

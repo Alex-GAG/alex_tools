@@ -3,6 +3,20 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 mkdir -p .build/test-tools/module-cache
+thermal_dir=.build/test-tools/thermal
+mkdir -p "$thermal_dir"
+printf 'module ThermalSensors { header "%s/Sources/ThermalSensors/include/ThermalSensors.h" export * }\n' "$PWD" \
+    > "$thermal_dir/module.modulemap"
+for sensor in ThermalSensors GPUSampler; do
+    xcrun clang -I Sources/ThermalSensors/include -c "Sources/ThermalSensors/$sensor.c" -o "$thermal_dir/$sensor.o"
+done
+swiftc -parse-as-library -module-cache-path .build/test-tools/module-cache -I "$thermal_dir" \
+    -framework IOKit -framework CoreFoundation "$thermal_dir/ThermalSensors.o" "$thermal_dir/GPUSampler.o" \
+    Sources/AlexTools/MenuBar/SystemMetrics.swift Sources/AlexTools/MenuBar/MenuMetricPreferences.swift \
+    Sources/AlexTools/MenuBar/MetricConditions.swift Sources/AlexTools/MenuBar/MetricBadge.swift \
+    Tests/MetricConditionsTests.swift -o .build/test-tools/MetricConditionsTests
+.build/test-tools/MetricConditionsTests
+
 swiftc -parse-as-library -module-cache-path .build/test-tools/module-cache \
     Sources/RelayCore/*.swift Tests/RelayCoreTests/RelayTests.swift -o .build/test-tools/RelayTests
 .build/test-tools/RelayTests
