@@ -31,7 +31,6 @@ final class MenuBarController: NSObject, ObservableObject {
     @Published private(set) var panelHiddenMetrics: Set<MenuMetric> = []
     @Published var isInspecting = false
     @Published var settingsTab = MenuBarSettingsTab.icons
-    var openSettings: (() -> Void)?
     var openIconPanel: (() -> Void)?
 
     private let defaults: UserDefaults
@@ -172,9 +171,8 @@ final class MenuBarController: NSObject, ObservableObject {
         updateStatusItems()
     }
 
-    @objc func showMonitoringSettings() {
-        settingsTab = .metrics
-        openSettings?()
+    func showMetricDetails(_ metric: MenuMetric, below anchor: NSRect, on screen: NSScreen) {
+        detailsPopover.present(metric, below: anchor, on: screen)
     }
 
     func setManaged(_ enabled: Bool) {

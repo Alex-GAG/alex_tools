@@ -72,10 +72,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             else { self?.screenshots.endRecordingShortcut() }
         }
         mouse.refresh()
-        menuBar.openSettings = { [weak self] in
-            self?.settingsNavigation.page = .menuBar
-            self?.showSettings()
-        }
         menuBar.openIconPanel = { [weak self] in self?.showAllIcons() }
         menuBar.start()
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
@@ -298,6 +294,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         panel.delegate = self
         panel.contentViewController = NSHostingController(rootView: HiddenMenuBarIconStrip(
             controller: menuBar, close: close, openSettings: openSettings,
+            openMetric: { [weak self, weak panel, weak anchor] metric in
+                guard let self, let panel, let screen = panel.screen ?? NSScreen.main else { return }
+                let position = anchor.flatMap { button in
+                    button.window?.convertToScreen(button.convert(button.bounds, to: nil))
+                } ?? NSRect(x: panel.frame.midX, y: panel.frame.maxY, width: 0, height: 0)
+                close()
+                self.menuBar.showMetricDetails(metric, below: position, on: screen)
+            },
+            requestQuit: { [weak self] in self?.confirmQuitFromIconStrip() },
             resize: { [weak self, weak panel, weak anchor] size in
                 guard let self, let panel else { return }
                 self.positionHiddenIconStrip(panel, size: size, anchor: anchor)
@@ -307,6 +312,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         positionHiddenIconStrip(panel, size: size, anchor: anchor)
         panel.makeKeyAndOrderFront(nil)
         watchIconClicks(in: panel, anchor: anchor)
+    }
+
+    private func confirmQuitFromIconStrip() {
+        closeIconPanel()
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Выйти из AlexTools?"
+        alert.informativeText = "Работа утилиты завершится, и её значки исчезнут из строки меню."
+        alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Выйти").hasDestructiveAction = true
+        if alert.runModal() == .alertSecondButtonReturn {
+            NSApp.terminate(nil)
+        }
     }
 
     private func positionHiddenIconStrip(_ panel: NSPanel, size: NSSize, anchor: NSStatusBarButton?) {

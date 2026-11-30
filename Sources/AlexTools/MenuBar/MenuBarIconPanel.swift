@@ -28,9 +28,13 @@ struct HiddenMenuBarIconStrip: View {
     @ObservedObject var controller: MenuBarController
     let close: () -> Void
     let openSettings: () -> Void
+    let openMetric: (MenuMetric) -> Void
+    let requestQuit: () -> Void
     let resize: (CGSize) -> Void
 
     private static let cell: CGFloat = 26
+    private static let appIconSize: CGFloat = 18 * 1.2
+    private static let symbolSize: CGFloat = 15 * 1.2
     private static let padding: CGFloat = 7
     private static let spacing: CGFloat = 4
     private static let maxColumns = 8
@@ -52,7 +56,7 @@ struct HiddenMenuBarIconStrip: View {
         let columns = min(max(itemCount, 1), maxColumns)
         let rows = min(maxRows, max(1, (itemCount + columns - 1) / columns))
         let gridWidth = itemCount == 0 ? 128 : CGFloat(columns) * cell + CGFloat(columns - 1) * spacing
-        let width = 2 * padding + gridWidth + spacing + 1 + spacing + cell
+        let width = 2 * padding + gridWidth + 1 + 3 * spacing + 2 * cell
         let height = 2 * padding + CGFloat(rows) * cell + CGFloat(rows - 1) * spacing
         return CGSize(width: width, height: height)
     }
@@ -80,12 +84,20 @@ struct HiddenMenuBarIconStrip: View {
             Rectangle().fill(Palette.line).frame(width: 1, height: Self.cell)
             Button(action: openSettings) {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(size: Self.symbolSize, weight: .medium))
                     .frame(width: Self.cell, height: Self.cell)
             }
             .buttonStyle(.borderless)
             .help("Настроить значки")
             .accessibilityLabel("Настроить значки")
+            Button(action: requestQuit) {
+                Image(systemName: "power")
+                    .font(.system(size: Self.symbolSize, weight: .medium))
+                    .frame(width: Self.cell, height: Self.cell)
+            }
+            .buttonStyle(.borderless)
+            .help("Выйти из AlexTools")
+            .accessibilityLabel("Выйти из AlexTools")
         }
         .padding(Self.padding)
         .frame(width: size.width, height: size.height)
@@ -108,7 +120,7 @@ struct HiddenMenuBarIconStrip: View {
                 Button {
                     controller.pressCompactIcon(icon, closePanel: close)
                 } label: {
-                    MenuBarIconImage(icon: icon, size: 18)
+                    MenuBarIconImage(icon: icon, size: Self.appIconSize)
                         .frame(width: Self.cell, height: Self.cell)
                         .contentShape(Rectangle())
                 }
@@ -117,12 +129,9 @@ struct HiddenMenuBarIconStrip: View {
                 .accessibilityLabel(label)
             }
             ForEach(metrics) { metric in
-                Button {
-                    close()
-                    controller.showMonitoringSettings()
-                } label: {
+                Button { openMetric(metric) } label: {
                     Image(systemName: metric.icon)
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: Self.symbolSize, weight: .medium))
                         .frame(width: Self.cell, height: Self.cell)
                 }
                 .buttonStyle(.borderless)

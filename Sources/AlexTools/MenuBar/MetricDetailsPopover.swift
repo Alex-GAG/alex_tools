@@ -132,6 +132,10 @@ final class MetricDetailsPopover {
         }
         guard let rect = buttonRect(), let badge = badgeRects(in: rect).first(where: { $0.0 == metric })?.1,
               let screen = NSScreen.screens.first(where: { $0.frame.intersects(rect) }) ?? button?.window?.screen else { return }
+        present(metric, below: badge, on: screen, pinned: pinned)
+    }
+
+    func present(_ metric: MenuMetric, below anchor: NSRect, on screen: NSScreen, pinned: Bool = true) {
         close()
         suppressHover = false
         self.pinned = pinned
@@ -140,8 +144,8 @@ final class MetricDetailsPopover {
         let bounds = screen.visibleFrame
         let width: CGFloat = 330
         let height = min(metric == .cpu ? 450 : 326, bounds.height - 16)
-        let x = min(max(badge.midX - width / 2, bounds.minX + 8), bounds.maxX - width - 8)
-        let y = min(badge.minY, bounds.maxY) - height - 4
+        let x = min(max(anchor.midX - width / 2, bounds.minX + 8), bounds.maxX - width - 8)
+        let y = min(anchor.minY, bounds.maxY) - height - 4
         let panel = MetricDetailsPanel(contentRect: NSRect(x: x, y: y, width: width, height: height),
                                        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = metric.title
