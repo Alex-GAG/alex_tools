@@ -14,6 +14,7 @@ swiftc -parse-as-library -module-cache-path .build/test-tools/module-cache -I "$
     -framework IOKit -framework CoreFoundation "$thermal_dir/ThermalSensors.o" "$thermal_dir/GPUSampler.o" \
     Sources/AlexTools/MenuBar/SystemMetrics.swift Sources/AlexTools/MenuBar/MenuMetricPreferences.swift \
     Sources/AlexTools/MenuBar/MetricConditions.swift Sources/AlexTools/MenuBar/MetricBadge.swift \
+    Sources/AlexTools/MenuBar/MetricProcessNames.swift \
     Tests/MetricConditionsTests.swift -o .build/test-tools/MetricConditionsTests
 .build/test-tools/MetricConditionsTests
 

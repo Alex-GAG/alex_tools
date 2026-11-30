@@ -4,7 +4,7 @@ import IOKit
 
 struct MetricProcess: Identifiable, Sendable {
     let id: pid_t
-    let name: String
+    let name: MetricProcessName
     let value: String
 }
 
@@ -23,14 +23,21 @@ actor MetricDetailsSampler {
     }
 
     private struct GPUCounters {
-        let pid: pid_t
+        let creator: GPUProcessCreator
         let time: UInt64
+    }
+
+    private struct GPUScore {
+        var value: Double
+        var generation: UInt64
+        var reportedName: String? = nil
     }
 
     private var previousProcesses: [pid_t: ProcessCounters]?
     private var previousGPU: [UInt64: GPUCounters]?
     private var previousCores: [[UInt32]]?
     private var previousTimestamp: TimeInterval?
+    private var processNames = MetricProcessNames()
 
     func sample(_ metric: MenuMetric) -> MetricDetails {
         let now = ProcessInfo.processInfo.systemUptime
@@ -47,31 +54,51 @@ actor MetricDetailsSampler {
                       counters.cpu > previous.cpu else { return nil }
                 return (pid, Double(counters.cpu - previous.cpu) / elapsed / 10_000_000)
             }
-            return MetricDetails(cores: cores, processes: top(scores) { String(format: "%.1f%%", $0) })
+            let processes = top(scores, identity: { (current[$0]?.start ?? 0, nil) }) {
+                String(format: "%.1f%%", $0)
+            }
+            return MetricDetails(cores: cores, processes: processes)
         case .gpu:
             guard let current = gpuCounters() else { return MetricDetails(available: false) }
             defer { previousGPU = current }
             guard let previousGPU, let elapsed else { return MetricDetails(reading: true) }
-            var scores: [pid_t: Double] = [:]
+            var scores: [pid_t: GPUScore] = [:]
             for (id, client) in current {
-                guard let previous = previousGPU[id], previous.pid == client.pid, client.time > previous.time else { continue }
-                scores[client.pid, default: 0] += Double(client.time - previous.time) / elapsed / 1_000_000
+                let pid = client.creator.pid
+                guard let previous = previousGPU[id], previous.creator.pid == pid, client.time > previous.time else { continue }
+                var score = scores[pid] ?? GPUScore(value: 0, generation: id)
+                score.value += Double(client.time - previous.time) / elapsed / 1_000_000
+                if id < score.generation {
+                    score.generation = id
+                    score.reportedName = client.creator.name ?? score.reportedName
+                } else if score.reportedName == nil {
+                    score.reportedName = client.creator.name
+                }
+                scores[pid] = score
             }
-            return MetricDetails(processes: top(Array(scores)) { String(format: "%.1f мс/с", $0) })
+            let processes = top(scores.map { ($0.key, $0.value.value) }, identity: { pid in
+                (scores[pid]?.generation ?? 0, scores[pid]?.reportedName)
+            }) {
+                String(format: "%.1f мс/с", $0)
+            }
+            return MetricDetails(processes: processes)
         case .memory, .memoryPressure:
-            let scores = processCounters().compactMap { pid, counters -> (pid_t, Double)? in
+            let current = processCounters()
+            let scores = current.compactMap { pid, counters -> (pid_t, Double)? in
                 counters.memory > 0 ? (pid, Double(counters.memory)) : nil
             }
-            return MetricDetails(processes: top(scores) {
+            let processes = top(scores, identity: { (current[$0]?.start ?? 0, nil) }) {
                 ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .memory)
-            })
+            }
+            return MetricDetails(processes: processes)
         }
     }
 
-    private func top(_ scores: [(pid_t, Double)], format: (Double) -> String) -> [MetricProcess] {
+    private func top(_ scores: [(pid_t, Double)], identity: (pid_t) -> (UInt64, String?),
+                     format: (Double) -> String) -> [MetricProcess] {
         scores.sorted { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }.prefix(5).map { pid, score in
-            var buffer = [CChar](repeating: 0, count: 256)
-            let name = proc_name(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : "PID \(pid)"
+            let (generation, reportedName) = identity(pid)
+            let name = processNames.resolve(pid: pid, generation: generation, reportedName: reportedName)
             return MetricProcess(id: pid, name: name, value: format(score))
         }
     }
@@ -143,8 +170,12 @@ actor MetricDetailsSampler {
             defer { IOObjectRelease(children) }
             while case let client = IOIteratorNext(children), client != 0 {
                 defer { IOObjectRelease(client) }
-                guard IOObjectConformsTo(client, "AGXDeviceUserClient") != 0, let counters = gpuClient(client) else { continue }
-                results[counters.id] = GPUCounters(pid: counters.pid, time: counters.time)
+                var id: UInt64 = 0
+                guard IOObjectConformsTo(client, "AGXDeviceUserClient") != 0,
+                      IORegistryEntryGetRegistryEntryID(client, &id) == KERN_SUCCESS,
+                      let creator = previousGPU?[id]?.creator ?? gpuCreator(client),
+                      let time = gpuTime(client) else { continue }
+                results[id] = GPUCounters(creator: creator, time: time)
             }
         }
         return results.isEmpty ? nil : results
@@ -153,17 +184,17 @@ actor MetricDetailsSampler {
         #endif
     }
 
-    private func gpuClient(_ client: io_registry_entry_t) -> (id: UInt64, pid: pid_t, time: UInt64)? {
-        var id: UInt64 = 0
-        guard IORegistryEntryGetRegistryEntryID(client, &id) == KERN_SUCCESS,
-              let creator = IORegistryEntryCreateCFProperty(client, "IOUserClientCreator" as CFString, nil, 0)?
-                .takeRetainedValue() as? String,
-              creator.hasPrefix("pid "),
-              let pid = pid_t(creator.dropFirst(4).prefix(while: \.isNumber)), pid > 0,
-              let usage = IORegistryEntryCreateCFProperty(client, "AppUsage" as CFString, nil, 0)?
-                .takeRetainedValue() as? [[String: Any]] else { return nil }
+    private func gpuCreator(_ client: io_registry_entry_t) -> GPUProcessCreator? {
+        let creator = IORegistryEntryCreateCFProperty(client, "IOUserClientCreator" as CFString, nil, 0)?
+            .takeRetainedValue() as? String
+        return creator.flatMap(GPUProcessCreator.init)
+    }
+
+    private func gpuTime(_ client: io_registry_entry_t) -> UInt64? {
+        guard let usage = IORegistryEntryCreateCFProperty(client, "AppUsage" as CFString, nil, 0)?
+            .takeRetainedValue() as? [[String: Any]] else { return nil }
         let counters = usage.compactMap { ($0["accumulatedGPUTime"] as? NSNumber)?.uint64Value }
         guard !counters.isEmpty else { return nil }
-        return (id, pid, counters.reduce(0, &+))
+        return counters.reduce(0, &+)
     }
 }

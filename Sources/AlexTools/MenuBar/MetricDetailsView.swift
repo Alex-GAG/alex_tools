@@ -169,12 +169,14 @@ struct MetricDetailsView: View {
             } else {
                 ForEach(state.details.processes) { process in
                     HStack {
-                        Text(process.name).lineLimit(1).truncationMode(.middle)
+                        Text(process.name.title).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 10)
                         Text(process.value).monospacedDigit()
                     }
                     .font(.caption)
+                    .contentShape(Rectangle())
                     .accessibilityElement(children: .combine)
+                    .help(process.name.help)
                 }
             }
         }

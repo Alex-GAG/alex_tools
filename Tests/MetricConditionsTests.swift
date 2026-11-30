@@ -60,5 +60,26 @@ struct MetricConditionsTests {
         precondition(colored.size.width == normal.width + yellow.width + red.width + 2 * MetricBadge.spacing)
 
         print("PASS metric visibility and severity, processor display formats, RAM and pressure thresholds, saved rules and badge colors")
+        checkProcessNames()
+    }
+
+    private static func checkProcessNames() {
+        guard let creator = GPUProcessCreator("pid 414, WindowServer") else { preconditionFailure("Missing GPU owner") }
+        precondition(creator.pid == 414 && creator.name == "WindowServer")
+        precondition(GPUProcessCreator("pid 414")?.name == nil)
+        precondition(GPUProcessCreator("pid 414, Browser Helper (GPU)")?.name == "Browser Helper (GPU)")
+        precondition(GPUProcessCreator("pid unknown, WindowServer") == nil)
+
+        var names = MetricProcessNames()
+        let windowServer = names.resolve(pid: creator.pid, generation: 1, reportedName: creator.name)
+        precondition(windowServer.title == "WindowServer")
+        precondition(windowServer.help.contains("PID 414") && windowServer.help.contains("дисплее"))
+        precondition(names.resolve(pid: creator.pid, generation: 1, reportedName: nil).title == "WindowServer")
+        precondition(names.resolve(pid: creator.pid, generation: 2, reportedName: "Finder").title == "Finder")
+        precondition(MetricProcessName(pid: 0, name: "kernel_task").help.contains("перегрева"))
+
+        let local = names.resolve(pid: getpid(), generation: 3, reportedName: nil)
+        precondition(local.title == "MetricConditionsTests")
+        print("PASS GPU owner names, process name lookup, cached identities and explanatory hints")
     }
 }
