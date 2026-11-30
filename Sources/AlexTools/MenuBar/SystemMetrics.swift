@@ -116,27 +116,44 @@ enum MenuMetric: String, CaseIterable, Identifiable, Codable {
     func temperature(_ values: SystemMetrics) -> Int? { self == .cpu ? values.cpuTemperature : values.gpuTemperature }
 }
 
+struct SystemMetricSample: OptionSet, Sendable {
+    let rawValue: UInt8
+
+    static let cpu = Self(rawValue: 1 << 0)
+    static let gpu = Self(rawValue: 1 << 1)
+    static let cpuTemperature = Self(rawValue: 1 << 2)
+    static let gpuTemperature = Self(rawValue: 1 << 3)
+    static let memory = Self(rawValue: 1 << 4)
+    static let all: Self = [.cpu, .gpu, .cpuTemperature, .gpuTemperature, .memory]
+}
+
 actor SystemMetricsSampler {
     private var previousCPU: [UInt32]?
     private var gpuSampler: OpaquePointer?
     private var triedGPUSampler = false
     private var connection: UInt32 = 0
-    private var cpuSensors: [UInt32] = []
-    private var gpuSensors: [UInt32] = []
+    private var cpuSensors: [ATTemperatureSensor] = []
+    private var gpuSensors: [ATTemperatureSensor] = []
     private var discoveredSensors = false
+    private var temperatures: [SystemMetricSample.RawValue: (time: ContinuousClock.Instant, value: Int?)] = [:]
+    private var wasSamplingGPU = false
 
     deinit {
         ATGPUClose(gpuSampler)
         ATThermalClose(connection)
     }
 
-    func sample() -> SystemMetrics {
-        if !discoveredSensors { discoverSensors() }
-        let memory = memoryUsage()
-        return SystemMetrics(cpu: cpuUsage(), gpu: gpuUsage(),
-                             cpuTemperature: peakTemperature(cpuSensors), gpuTemperature: peakTemperature(gpuSensors),
-                             usedMemory: memory, totalMemory: ProcessInfo.processInfo.physicalMemory,
-                             pressure: memoryPressure())
+    func sample(_ requested: SystemMetricSample) -> SystemMetrics {
+        if !requested.contains(.cpu) { previousCPU = nil }
+        if !requested.contains(.gpu) { wasSamplingGPU = false }
+        let memory = requested.contains(.memory)
+        return SystemMetrics(cpu: requested.contains(.cpu) ? cpuUsage() : nil,
+                             gpu: requested.contains(.gpu) ? gpuUsage() : nil,
+                             cpuTemperature: requested.contains(.cpuTemperature) ? temperature(.cpuTemperature) : nil,
+                             gpuTemperature: requested.contains(.gpuTemperature) ? temperature(.gpuTemperature) : nil,
+                             usedMemory: memory ? memoryUsage() : nil,
+                             totalMemory: memory ? ProcessInfo.processInfo.physicalMemory : nil,
+                             pressure: memory ? memoryPressure() : nil)
     }
 
     private func cpuUsage() -> Int? {
@@ -159,6 +176,7 @@ actor SystemMetricsSampler {
     }
 
     private func gpuUsage() -> Int? {
+        defer { wasSamplingGPU = true }
         #if arch(arm64)
         if !triedGPUSampler {
             gpuSampler = ATGPUOpen()
@@ -166,7 +184,7 @@ actor SystemMetricsSampler {
         }
         if let gpuSampler {
             let percent = ATGPUSample(gpuSampler)
-            if (0...100).contains(percent) { return Int(percent.rounded()) }
+            if wasSamplingGPU, (0...100).contains(percent) { return Int(percent.rounded()) }
         }
         #endif
 
@@ -215,15 +233,27 @@ actor SystemMetricsSampler {
         for key in keys.prefix(count) {
             let name = String(bytes: [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: key >> $0) }, encoding: .ascii) ?? ""
             #if arch(arm64)
-            if name.hasPrefix("Tp") || name.hasPrefix("Te") { cpuSensors.append(key) }
+            let isCPU = name.hasPrefix("Tp") || name.hasPrefix("Te")
             #else
-            if name.hasPrefix("TC") { cpuSensors.append(key) }
+            let isCPU = name.hasPrefix("TC")
             #endif
-            if name.hasPrefix("Tg") || name.hasPrefix("TG") { gpuSensors.append(key) }
+            let isGPU = name.hasPrefix("Tg") || name.hasPrefix("TG")
+            guard isCPU || isGPU else { continue }
+            var sensor = ATTemperatureSensor()
+            guard ATThermalDescribe(connection, key, &sensor) != 0 else { continue }
+            if isCPU { cpuSensors.append(sensor) }
+            if isGPU { gpuSensors.append(sensor) }
         }
     }
 
-    private func peakTemperature(_ keys: [UInt32]) -> Int? {
-        keys.map { ATThermalRead(connection, $0) }.filter { (5...125).contains($0) }.max().map { Int($0.rounded()) }
+    private func temperature(_ metric: SystemMetricSample) -> Int? {
+        let now = ContinuousClock.now
+        if let cached = temperatures[metric.rawValue], now - cached.time < .seconds(6) { return cached.value }
+        if !discoveredSensors { discoverSensors() }
+        let keys = metric == .cpuTemperature ? cpuSensors : gpuSensors
+        let peak = keys.lazy.map { ATThermalRead(self.connection, $0) }
+            .filter { (5...125).contains($0) }.max().map { Int($0.rounded()) }
+        temperatures[metric.rawValue] = (now, peak)
+        return peak
     }
 }

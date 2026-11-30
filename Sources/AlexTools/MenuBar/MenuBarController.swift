@@ -39,9 +39,13 @@ final class MenuBarController: NSObject, ObservableObject {
     private let scanQueue = DispatchQueue(label: "com.alextools.menubar", qos: .utility)
     private let visibility = MenuBarVisibility()
     private var metricsItem: NSStatusItem?
+    private let detailsPopover = MetricDetailsPopover()
     private var displayedBadges: [MetricBadge] = []
     private var displayedDarkAppearance = false
+    private var describedMetrics = ""
+    private var history: [MetricHistoryPoint] = []
     private var sampling = false
+    private var lastSample = ContinuousClock.now - .seconds(2)
     private var processes: [StatusProcess] = []
     private var activeUntil: [String: Date] = [:]
     private var enabledAt: Date?
@@ -78,6 +82,7 @@ final class MenuBarController: NSObject, ObservableObject {
     var needsApplicationsFolder: Bool { canManage && !Self.runningFromApplications }
 
     func start() {
+        detailsPopover.didOpen = { [weak self] in self?.sample(force: true) }
         managed = defaults.bool(forKey: "menuBar.manageApps") && canManage
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
@@ -96,11 +101,12 @@ final class MenuBarController: NSObject, ObservableObject {
         observers.removeAll()
         endCompactPress(reapply: false)
         restoreVisibility()
+        detailsPopover.stop()
     }
 
     func tick() {
-        if isInspecting || managed || iconPanelScope != nil { refreshIcons() }
-        if isInspecting || !enabledMetrics.isEmpty { sample() }
+        refreshIcons()
+        sample()
     }
 
     func mode(for id: String) -> StatusVisibility {
@@ -275,23 +281,26 @@ final class MenuBarController: NSObject, ObservableObject {
     }
 
     func refreshIcons(force: Bool = false) {
-        guard isInspecting || managed || iconPanelScope != nil else { return }
+        let inspectCatalog = (isInspecting && settingsTab == .icons) || iconPanelScope == .all
+        guard inspectCatalog || managed || iconPanelScope != nil else { return }
+        let tracksActivity = rules.contains { !$0.key.hasPrefix("metric.") && $0.value == StatusVisibility.active.rawValue }
+        let interval: TimeInterval = inspectCatalog || iconPanelScope != nil ? 4 : tracksActivity ? 6 : 20
+        guard !discovering, force || Date().timeIntervalSince(lastScan) >= interval else { return }
         let trusted = AXIsProcessTrusted()
         if accessibilityGranted != trusted { accessibilityGranted = trusted }
         guard trusted else { restoreVisibility(); return }
-        guard !discovering, force || Date().timeIntervalSince(lastScan) >= 3 else { return }
         lastScan = Date()
         discovering = true
         let running = MenuBarInventory.processes()
         scanQueue.async { [weak self] in
-            let icons = MenuBarInventory.scan(running)
+            let icons = MenuBarInventory.scan(inspectCatalog ? running : running.filter { !$0.isMenuBarAgent })
             DispatchQueue.main.async { [weak self] in
-                self?.receive(icons, processes: running)
+                self?.receive(icons, processes: running, scannedSystemIcons: inspectCatalog)
             }
         }
     }
 
-    private func receive(_ scanned: [StatusIcon], processes: [StatusProcess]) {
+    private func receive(_ scanned: [StatusIcon], processes: [StatusProcess], scannedSystemIcons: Bool) {
         self.processes = processes
         discovering = false
         let running = Set(processes.compactMap(\.bundleID))
@@ -317,15 +326,17 @@ final class MenuBarController: NSObject, ObservableObject {
             inventory[icon.id] = icon
         }
         inventory = inventory.filter { id, icon in
-            current.contains(id) || icon.bundleID.map { running.contains($0) && temporarilyHidden.contains($0) } == true
+            (!scannedSystemIcons && icon.isSystem) || current.contains(id) ||
+                icon.bundleID.map { running.contains($0) && temporarilyHidden.contains($0) } == true
         }
-        icons = inventory.values.sorted { lhs, rhs in
+        let sorted = inventory.values.sorted { lhs, rhs in
             if lhs.name != rhs.name { return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending }
             let left = lhs.x ?? .infinity
             let right = rhs.x ?? .infinity
             if left != right { return left < right }
             return lhs.id < rhs.id
         }
+        if icons != sorted { icons = sorted }
         activeUntil = activeUntil.filter { $0.value > now }
         if iconPanelScope != nil {
             let resolved = panelHiddenOwners.union(hiddenBundles(at: now)).intersection(running)
@@ -383,16 +394,40 @@ final class MenuBarController: NSObject, ObservableObject {
         if !hiddenOwners.isEmpty { hiddenOwners = [] }
     }
 
-    private func sample() {
-        guard !sampling else { return }
+    private func sample(force: Bool = false) {
+        let requested = requestedSamples()
+        guard !requested.isEmpty, !sampling, force || ContinuousClock.now - lastSample >= .seconds(1) else { return }
+        lastSample = .now
         sampling = true
         Task { [weak self, sampler] in
-            let values = await sampler.sample()
+            let values = await sampler.sample(requested)
             guard let self else { return }
             self.sampling = false
             if self.values != values { self.values = values }
+            let now = ProcessInfo.processInfo.systemUptime
+            self.history.removeAll { $0.time < now - 120 }
+            self.history.append(MetricHistoryPoint(time: now, values: values))
             self.updateStatusItems()
         }
+    }
+
+    private func requestedSamples() -> SystemMetricSample {
+        if isInspecting && settingsTab == .metrics { return .all }
+        var requested: SystemMetricSample = []
+        let detail = detailsPopover.selectedMetric
+        if enabledMetrics.contains(MenuMetric.cpu.id) || detail == .cpu {
+            requested.insert(.cpu)
+            if readings(for: .cpu) != .usage || detail == .cpu { requested.insert(.cpuTemperature) }
+        }
+        if enabledMetrics.contains(MenuMetric.gpu.id) || detail == .gpu {
+            requested.insert(.gpu)
+            if readings(for: .gpu) != .usage || detail == .gpu { requested.insert(.gpuTemperature) }
+        }
+        if enabledMetrics.contains(MenuMetric.memory.id) || enabledMetrics.contains(MenuMetric.memoryPressure.id) ||
+            detail == .memory || detail == .memoryPressure {
+            requested.insert(.memory)
+        }
+        return requested
     }
 
     private func updateStatusItems() {
@@ -406,6 +441,7 @@ final class MenuBarController: NSObject, ObservableObject {
         let visible = iconPanelScope == .all ? enabled : enabled.filter { !hidden.contains($0) }
         guard !visible.isEmpty else {
             metricsItem?.isVisible = false
+            detailsPopover.update(button: nil, badges: [], values: values, history: history)
             return
         }
 
@@ -431,12 +467,13 @@ final class MenuBarController: NSObject, ObservableObject {
             default: return "\(metric.title) · \(reading)"
             }
         }
-        let tooltip = details.joined(separator: "\n")
-        if item.button?.toolTip != tooltip {
-            item.button?.toolTip = tooltip
-            item.button?.setAccessibilityValue(details.joined(separator: "; "))
+        let description = details.joined(separator: "; ")
+        if describedMetrics != description {
+            item.button?.setAccessibilityValue(description)
+            describedMetrics = description
         }
         if !item.isVisible { item.isVisible = true }
+        detailsPopover.update(button: item.button, badges: badges, values: values, history: history)
     }
 
     private func makeMetricsItem() -> NSStatusItem {
@@ -446,8 +483,10 @@ final class MenuBarController: NSObject, ObservableObject {
         item.button?.imagePosition = .imageOnly
         item.button?.setAccessibilityLabel("Мониторинг AlexTools")
         item.button?.target = self
-        item.button?.action = #selector(showMonitoringSettings)
+        item.button?.action = #selector(showMetricDetails(_:))
         metricsItem = item
         return item
     }
+
+    @objc private func showMetricDetails(_ button: NSStatusBarButton) { detailsPopover.activate(button) }
 }

@@ -7,7 +7,15 @@
 uint32_t ATThermalOpen(void);
 void ATThermalClose(uint32_t connection);
 size_t ATThermalKeys(uint32_t connection, uint32_t *keys, size_t capacity);
-double ATThermalRead(uint32_t connection, uint32_t key);
+
+typedef struct {
+    uint32_t key;
+    uint32_t size;
+    uint32_t type;
+} ATTemperatureSensor;
+
+int ATThermalDescribe(uint32_t connection, uint32_t key, ATTemperatureSensor *sensor);
+double ATThermalRead(uint32_t connection, ATTemperatureSensor sensor);
 
 typedef struct ATGPUSampler ATGPUSampler;
 ATGPUSampler *ATGPUOpen(void);

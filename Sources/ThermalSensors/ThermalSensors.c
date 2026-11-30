@@ -40,19 +40,24 @@ void ATThermalClose(uint32_t connection) {
     if (connection) IOServiceClose(connection);
 }
 
-static int readKey(uint32_t connection, uint32_t key, struct SensorMessage *response, uint32_t *type) {
+static int describeKey(uint32_t connection, uint32_t key, ATTemperatureSensor *sensor) {
     struct SensorMessage input = { .key = key, .command = 9 };
-    if (!sendMessage(connection, &input, response) || response->size > sizeof(response->payload)) return 0;
-    input.command = 5;
-    input.size = response->size;
-    *type = response->type;
+    struct SensorMessage response;
+    if (!sendMessage(connection, &input, &response) || response.size > sizeof(response.payload)) return 0;
+    *sensor = (ATTemperatureSensor){ .key = key, .size = response.size, .type = response.type };
+    return 1;
+}
+
+static int readSensor(uint32_t connection, ATTemperatureSensor sensor, struct SensorMessage *response) {
+    struct SensorMessage input = { .key = sensor.key, .size = sensor.size, .command = 5 };
     return sendMessage(connection, &input, response);
 }
 
 size_t ATThermalKeys(uint32_t connection, uint32_t *keys, size_t capacity) {
     struct SensorMessage response;
-    uint32_t type;
-    if (!readKey(connection, 0x234b4559, &response, &type)) return 0; // #KEY
+    ATTemperatureSensor keyCount;
+    if (!describeKey(connection, 0x234b4559, &keyCount) || keyCount.size != 4 ||
+        !readSensor(connection, keyCount, &response)) return 0; // #KEY
     uint32_t count = ((uint32_t)response.payload[0] << 24) | ((uint32_t)response.payload[1] << 16)
                    | ((uint32_t)response.payload[2] << 8) | response.payload[3];
     size_t used = 0;
@@ -63,16 +68,21 @@ size_t ATThermalKeys(uint32_t connection, uint32_t *keys, size_t capacity) {
     return used;
 }
 
-double ATThermalRead(uint32_t connection, uint32_t key) {
+int ATThermalDescribe(uint32_t connection, uint32_t key, ATTemperatureSensor *sensor) {
+    if (!describeKey(connection, key, sensor)) return 0;
+    return (sensor->type == 0x666c7420 && sensor->size == 4) ||
+           (sensor->type == 0x73703738 && sensor->size == 2);
+}
+
+double ATThermalRead(uint32_t connection, ATTemperatureSensor sensor) {
     struct SensorMessage response;
-    uint32_t type;
-    if (!readKey(connection, key, &response, &type)) return NAN;
-    if (type == 0x666c7420) { // flt: native float
+    if (!readSensor(connection, sensor, &response)) return NAN;
+    if (sensor.type == 0x666c7420) { // flt: native float
         float reading;
         memcpy(&reading, response.payload, sizeof(reading));
         return reading;
     }
-    if (type == 0x73703738) { // sp78: signed 8-bit fraction
+    if (sensor.type == 0x73703738) { // sp78: signed 8-bit fraction
         int16_t reading = (int16_t)((response.payload[0] << 8) | response.payload[1]);
         return reading / 256.0;
     }

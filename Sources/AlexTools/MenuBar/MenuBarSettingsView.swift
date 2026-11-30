@@ -33,6 +33,10 @@ struct MenuBarSettingsView: View {
             controller.refreshIcons(force: true)
             controller.tick()
         }
+        .onChange(of: controller.settingsTab) { _ in
+            controller.refreshIcons(force: true)
+            controller.tick()
+        }
         .onDisappear { controller.isInspecting = false }
     }
 
