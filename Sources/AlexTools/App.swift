@@ -54,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     private let screenshots = ScreenshotController()
     private let mouse = MouseController()
     private let menuBar = MenuBarController()
+    private let tunnels = SSHTunnelController()
     private let settingsNavigation = SettingsNavigation()
     private var passedStartup = false
     private var wantsSettings = false
@@ -73,7 +74,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         }
         mouse.refresh()
         menuBar.openIconPanel = { [weak self] in self?.showAllIcons() }
+        menuBar.dividerIsVisible = { [weak self] in
+            self?.dividerItem?.isVisible == true && self?.dividerItem?.button?.window?.isVisible == true
+        }
         menuBar.start()
+        tunnels.start()
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -120,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         mouse.stop()
         stopWatchingIconClicks()
         menuBar.stop()
+        tunnels.stop()
         screenshots.stop()
         if passedStartup { store.collectTraffic() }
     }
@@ -181,7 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
             settings.delegate = self
             settings.contentViewController = NSHostingController(
                 rootView: SettingsView(store: store, localNetwork: localNetwork, screenshots: screenshots, mouse: mouse,
-                                       menuBar: menuBar, navigation: settingsNavigation)
+                                       menuBar: menuBar, tunnels: tunnels, navigation: settingsNavigation)
             )
             settings.contentMinSize = NSSize(width: 800, height: 500)
             settings.setFrameAutosaveName("AlexTools.Settings")

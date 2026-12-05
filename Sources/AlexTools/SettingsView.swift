@@ -5,6 +5,7 @@ import SwiftUI
 enum SettingsPage: String, CaseIterable {
     case general = "Основные"
     case network = "Сетевые инструменты"
+    case ssh = "SSH-туннели"
     case screenshots = "Скриншоты"
     case mouse = "Мышь"
     case menuBar = "Строка меню"
@@ -13,6 +14,7 @@ enum SettingsPage: String, CaseIterable {
         switch self {
         case .general: return "gearshape"
         case .network: return "globe"
+        case .ssh: return "terminal"
         case .screenshots: return "camera.viewfinder"
         case .mouse: return "computermouse"
         case .menuBar: return "menubar.rectangle"
@@ -49,6 +51,7 @@ struct SettingsView: View {
     @ObservedObject var screenshots: ScreenshotController
     @ObservedObject var mouse: MouseController
     @ObservedObject var menuBar: MenuBarController
+    @ObservedObject var tunnels: SSHTunnelController
     @ObservedObject var navigation: SettingsNavigation
     @AppStorage("showInMenuBar") private var showInMenuBar = true
     @ViewState private var editor: ProxyEditor?
@@ -66,6 +69,7 @@ struct SettingsView: View {
                     switch page {
                     case .general: general
                     case .network: network
+                    case .ssh: SSHTunnelSettingsView(controller: tunnels)
                     case .screenshots: ScreenshotSettingsView(controller: screenshots)
                     case .mouse: MouseSettingsView(controller: mouse)
                     case .menuBar: MenuBarSettingsView(controller: menuBar, mouse: mouse)

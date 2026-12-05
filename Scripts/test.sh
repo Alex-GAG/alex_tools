@@ -3,6 +3,11 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 mkdir -p .build/test-tools/module-cache
+swiftc -parse-as-library -module-cache-path .build/test-tools/module-cache \
+    Sources/AlexTools/SSHTunnels/SSHTunnelConfiguration.swift Tests/SSHTunnelConfigurationTests.swift \
+    -o .build/test-tools/SSHTunnelConfigurationTests
+.build/test-tools/SSHTunnelConfigurationTests
+
 thermal_dir=.build/test-tools/thermal
 mkdir -p "$thermal_dir"
 printf 'module ThermalSensors { header "%s/Sources/ThermalSensors/include/ThermalSensors.h" export * }\n' "$PWD" \

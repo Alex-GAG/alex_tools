@@ -11,6 +11,7 @@ final class MenuBarVisibility {
     private let assertionType: NSObject.Type?
     private let configurationType: NSObject.Type?
     private var active: NSObject?
+    private var applied: Set<String>?
     private var pending: NSObject?
     private(set) var requested: Set<String>?
 
@@ -37,7 +38,6 @@ final class MenuBarVisibility {
         guard let allocated = (configurationType as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue(),
               let configuration = allocated.perform(Self.configurationSelector, with: systemItems,
                                                      with: bundles.sorted() as NSArray)?.takeRetainedValue() else {
-            restore()
             completion("macOS не приняла настройки видимости.")
             return
         }
@@ -48,13 +48,15 @@ final class MenuBarVisibility {
         let callback: @convention(block) (NSError?) -> Void = { [weak self, weak assertion] error in
             DispatchQueue.main.async {
                 guard let self, let assertion, self.pending === assertion else { return }
+                self.pending = nil
                 if let error {
-                    self.restore()
+                    assertion.perform(Self.invalidateSelector)
+                    self.requested = self.applied
                     completion(error.localizedDescription)
                 } else {
                     self.active?.perform(Self.invalidateSelector)
                     self.active = assertion
-                    self.pending = nil
+                    self.applied = bundles
                     completion(nil)
                 }
             }
@@ -67,6 +69,7 @@ final class MenuBarVisibility {
         active?.perform(Self.invalidateSelector)
         pending = nil
         active = nil
+        applied = nil
         requested = nil
     }
 }

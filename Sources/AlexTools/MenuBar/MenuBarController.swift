@@ -32,6 +32,7 @@ final class MenuBarController: NSObject, ObservableObject {
     @Published var isInspecting = false
     @Published var settingsTab = MenuBarSettingsTab.icons
     var openIconPanel: (() -> Void)?
+    var dividerIsVisible: (() -> Bool)?
 
     private let defaults: UserDefaults
     private let sampler = SystemMetricsSampler()
@@ -56,9 +57,7 @@ final class MenuBarController: NSObject, ObservableObject {
     private var iconClickMonitor: Any?
     private var localIconClickMonitor: Any?
     private var observers: [NSObjectProtocol] = []
-    private var pausedByError = false
-    private var dividerWasObserved = false
-    private var missingDividerScans = 0
+    private var retryVisibilityAt = Date.distantPast
     private let ownBundle = Bundle.main.bundleIdentifier ?? "com.alextools.menu"
     private static let runningFromApplications = Bundle.main.bundleURL.standardizedFileURL.path.hasPrefix("/Applications/")
 
@@ -85,13 +84,23 @@ final class MenuBarController: NSObject, ObservableObject {
         managed = defaults.bool(forKey: "menuBar.manageApps") && canManage
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
-            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.refreshIcons(force: true) }
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] event in
+                let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                let restartsMenuBar = app?.bundleIdentifier == "com.apple.MenuBarAgent"
+                Task { @MainActor in
+                    if restartsMenuBar { self?.resumeVisibility() }
+                    else { self?.refreshIcons(force: true) }
+                }
             })
         }
         observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.applyVisibility() }
         })
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.resumeVisibility() }
+            })
+        }
         tick()
     }
 
@@ -105,6 +114,7 @@ final class MenuBarController: NSObject, ObservableObject {
 
     func tick() {
         refreshIcons()
+        if retryVisibilityAt != .distantPast, Date() >= retryVisibilityAt { applyVisibility() }
         sample()
     }
 
@@ -150,7 +160,7 @@ final class MenuBarController: NSObject, ObservableObject {
     func setMode(_ mode: StatusVisibility, for id: String) {
         rules[id] = mode.rawValue
         defaults.set(rules, forKey: MenuMetricPreferences.visibilityKey)
-        pausedByError = false
+        retryVisibilityAt = .distantPast
         applyVisibility()
     }
 
@@ -178,7 +188,7 @@ final class MenuBarController: NSObject, ObservableObject {
     func setManaged(_ enabled: Bool) {
         managed = enabled && canManage
         defaults.set(managed, forKey: "menuBar.manageApps")
-        pausedByError = false
+        retryVisibilityAt = .distantPast
         message = nil
         if managed {
             enabledAt = Date()
@@ -303,18 +313,6 @@ final class MenuBarController: NSObject, ObservableObject {
         discovering = false
         let running = Set(processes.compactMap(\.bundleID))
         let now = Date()
-        let foundDivider = scanned.contains { $0.bundleID == ownBundle && $0.label == "Скрытые значки" && $0.x != nil }
-        if foundDivider {
-            dividerWasObserved = true
-            missingDividerScans = 0
-        } else if dividerWasObserved, !hiddenOwners.isEmpty {
-            missingDividerScans += 1
-            if missingDividerScans >= 2 {
-                restoreVisibility()
-                pausedByError = true
-                message = "macOS скрыла разделитель. Правила временно приостановлены."
-            }
-        }
         let temporarilyHidden = hiddenOwners.union(panelHiddenOwners)
         let current = Set(scanned.map(\.id))
         for icon in scanned where icon.bundleID != ownBundle {
@@ -325,7 +323,8 @@ final class MenuBarController: NSObject, ObservableObject {
         }
         inventory = inventory.filter { id, icon in
             (!scannedSystemIcons && icon.isSystem) || current.contains(id) ||
-                icon.bundleID.map { running.contains($0) && temporarilyHidden.contains($0) } == true
+                icon.bundleID.map { running.contains($0) && (temporarilyHidden.contains($0) ||
+                    (!icon.isSystem && mode(for: id) != .always)) } == true
         }
         let sorted = inventory.values.sorted { lhs, rhs in
             if lhs.name != rhs.name { return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending }
@@ -361,17 +360,24 @@ final class MenuBarController: NSObject, ObservableObject {
     }
 
     private func applyVisibility() {
-        guard managed, accessibilityGranted, !pausedByError, iconPanelScope != .all else { return }
+        guard managed, accessibilityGranted, iconPanelScope != .all, Date() >= retryVisibilityAt else { return }
+        retryVisibilityAt = .distantPast
         guard !needsApplicationsFolder else {
             restoreVisibility()
             message = "Запустите AlexTools из папки «Программы», чтобы macOS сохраняла оба его значка при скрытии."
             return
         }
         if let enabledAt, lastScan < enabledAt { return }
+        guard dividerIsVisible?() != false else {
+            restoreVisibility()
+            message = "Правила применятся, когда разделитель снова появится."
+            retryVisibilityAt = Date().addingTimeInterval(4)
+            return
+        }
         var hidden = hiddenBundles(at: Date())
         if let temporaryIconOwner { hidden.remove(temporaryIconOwner) }
-        guard !hidden.isEmpty else { restoreVisibility(); return }
-        guard !inventory.values.contains(where: { !$0.isSystem && $0.bundleID == nil }) else {
+        guard !hidden.isEmpty else { restoreVisibility(); message = nil; return }
+        guard !inventory.values.contains(where: { !$0.isSystem && $0.bundleID == nil && $0.x != nil }) else {
             restoreVisibility()
             message = "В строке меню есть приложение без идентификатора. macOS не может сохранить его значок при скрытии других."
             return
@@ -381,10 +387,22 @@ final class MenuBarController: NSObject, ObservableObject {
         allowed.formUnion([ownBundle, "com.apple.controlcenter", "com.apple.MenuBarAgent", "com.apple.systemuiserver"])
         visibility.apply(allowing: allowed) { [weak self] error in
             guard let self else { return }
-            self.pausedByError = error != nil
-            self.message = error.map { "Не удалось применить правила: \($0)" }
-            self.hiddenOwners = error == nil ? hidden : []
+            if let error {
+                self.retryVisibilityAt = Date().addingTimeInterval(5)
+                self.message = "Не удалось применить правила. Повтор через несколько секунд. \(error)"
+            } else {
+                self.message = nil
+                self.hiddenOwners = hidden
+            }
         }
+    }
+
+    private func resumeVisibility() {
+        guard managed else { return }
+        retryVisibilityAt = .distantPast
+        visibility.restore()
+        refreshIcons(force: true)
+        applyVisibility()
     }
 
     private func restoreVisibility() {
