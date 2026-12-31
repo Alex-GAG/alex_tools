@@ -13,6 +13,9 @@ final class MouseController: ObservableObject {
     @Published private(set) var hasAccessibility = false
     @Published private(set) var recording: Recording?
     @Published private(set) var feedback: String?
+    @Published var singleKeyOnly = false {
+        didSet { feedback = nil }
+    }
 
     var onRecordingChanged: ((Bool) -> Void)?
 
@@ -64,7 +67,7 @@ final class MouseController: ObservableObject {
         tap.sendsShortcuts = false
         awaitButton(session: session)
         onRecordingChanged?(true)
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
             return self.recordKey(event)
         }
@@ -101,21 +104,32 @@ final class MouseController: ObservableObject {
                 return
             }
             self.feedback = nil
+            self.singleKeyOnly = self.bindings.first { $0.button == replacing }?.shortcut.modifiers == 0
             self.recording = .keyboard(replacing: replacing, button: button)
         }
     }
 
     private func recordKey(_ event: NSEvent) -> NSEvent? {
         if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == KeyboardPress.sourceTag { return nil }
-        let modifiers = event.modifierFlags.intersection([.control, .option, .shift, .command])
-        if event.keyCode == 0x35 && modifiers.isEmpty {
+        if event.type == .keyDown && event.keyCode == 0x35 && !singleKeyOnly &&
+            event.modifierFlags.intersection([.control, .option, .shift, .command]).isEmpty {
             cancelRecording()
             return nil
         }
         guard case .keyboard(let replacing, let button) = recording else { return event }
-        guard !event.isARepeat else { return nil }
-
-        let binding = MouseBinding(button: button, shortcut: KeyboardShortcut(event: event))
+        if event.type == .keyDown && event.isARepeat { return nil }
+        let shortcut: KeyboardShortcut
+        if singleKeyOnly {
+            guard let key = KeyboardShortcut.singleKey(from: event) else {
+                if event.type == .keyDown { feedback = "Нажмите одну клавишу или выберите «Сочетание»." }
+                return event.type == .flagsChanged ? event : nil
+            }
+            shortcut = key
+        } else {
+            guard event.type == .keyDown else { return event }
+            shortcut = KeyboardShortcut(event: event)
+        }
+        let binding = MouseBinding(button: button, shortcut: shortcut)
         var updated = bindings
         if let index = updated.firstIndex(where: { $0.button == replacing }) {
             updated[index] = binding
@@ -123,7 +137,7 @@ final class MouseController: ObservableObject {
             updated.append(binding)
         }
         save(updated)
-        return nil
+        return event.type == .flagsChanged ? event : nil
     }
 
     private func save(_ updated: [MouseBinding]) {

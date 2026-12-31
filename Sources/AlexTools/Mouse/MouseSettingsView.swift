@@ -81,7 +81,15 @@ struct MouseSettingsView: View {
             case .mouse:
                 Text("Нажмите нужную боковую кнопку мыши.")
             case .keyboard(_, let button):
-                Text("Кнопка \(button) выбрана. Нажмите сочетание на клавиатуре.")
+                Picker("Кнопка \(button)", selection: $controller.singleKeyOnly) {
+                    Text("Одна клавиша").tag(true)
+                    Text("Сочетание").tag(false)
+                }
+                .pickerStyle(.segmented)
+                Text(controller.singleKeyOnly
+                     ? "Нажмите одну клавишу, например букву, пробел, Esc или Shift."
+                     : "Нажмите клавишу или сочетание. Esc отменяет запись.")
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Button("Отмена") { controller.cancelRecording() }
         } else if controller.bindings.count < MouseBinding.maximumCount {
@@ -108,7 +116,7 @@ struct MousePermissionRow: View {
                     Label("Разрешение выдано", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(Palette.teal)
                 } else {
-                    Text("Нужен для замены нажатий боковых кнопок мыши сочетаниями клавиш.")
+                    Text("Нужен, чтобы боковые кнопки мыши могли нажимать клавиши и сочетания.")
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Запросить доступ") { controller.requestAccessibility() }

@@ -51,15 +51,23 @@ struct KeyboardShortcut: Codable {
         let name: String
         let flag: CGEventFlags
         let keyCode: CGKeyCode
-        let leftFlag: CGEventFlags
+        let deviceFlag: CGEventFlags
+
+        var flags: CGEventFlags { flag.union(deviceFlag) }
     }
 
     // macOS virtual key codes and device-dependent flags for the left modifiers.
     private static let supportedModifiers: [Modifier] = [
-        Modifier(name: "Control", flag: .maskControl, keyCode: 0x3B, leftFlag: CGEventFlags(rawValue: 0x01)),
-        Modifier(name: "Option", flag: .maskAlternate, keyCode: 0x3A, leftFlag: CGEventFlags(rawValue: 0x20)),
-        Modifier(name: "Shift", flag: .maskShift, keyCode: 0x38, leftFlag: CGEventFlags(rawValue: 0x02)),
-        Modifier(name: "Command", flag: .maskCommand, keyCode: 0x37, leftFlag: CGEventFlags(rawValue: 0x08)),
+        Modifier(name: "Control", flag: .maskControl, keyCode: 0x3B, deviceFlag: CGEventFlags(rawValue: 0x01)),
+        Modifier(name: "Option", flag: .maskAlternate, keyCode: 0x3A, deviceFlag: CGEventFlags(rawValue: 0x20)),
+        Modifier(name: "Shift", flag: .maskShift, keyCode: 0x38, deviceFlag: CGEventFlags(rawValue: 0x02)),
+        Modifier(name: "Command", flag: .maskCommand, keyCode: 0x37, deviceFlag: CGEventFlags(rawValue: 0x08)),
+    ]
+    private static let rightModifiers: [Modifier] = [
+        Modifier(name: "Правый Control", flag: .maskControl, keyCode: 0x3E, deviceFlag: CGEventFlags(rawValue: 0x2000)),
+        Modifier(name: "Правый Option", flag: .maskAlternate, keyCode: 0x3D, deviceFlag: CGEventFlags(rawValue: 0x40)),
+        Modifier(name: "Правый Shift", flag: .maskShift, keyCode: 0x3C, deviceFlag: CGEventFlags(rawValue: 0x04)),
+        Modifier(name: "Правый Command", flag: .maskCommand, keyCode: 0x36, deviceFlag: CGEventFlags(rawValue: 0x10)),
     ]
     private static let modifierMask: CGEventFlags = [.maskControl, .maskAlternate, .maskShift, .maskCommand]
     private static let specialKeys: [CGKeyCode: String] = [
@@ -72,13 +80,32 @@ struct KeyboardShortcut: Codable {
         0x50: "F19", 0x5A: "F20",
     ]
 
+    private static func modifier(for code: CGKeyCode) -> Modifier? {
+        supportedModifiers.first { $0.keyCode == code } ?? rightModifiers.first { $0.keyCode == code }
+    }
+
     init(event: NSEvent) {
         keyCode = event.keyCode
+        if event.type == .flagsChanged, let modifier = Self.modifier(for: keyCode) {
+            modifiers = 0
+            keyName = modifier.name
+            return
+        }
         modifiers = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue))
             .intersection(Self.modifierMask).rawValue
         let characters = event.characters(byApplyingModifiers: []) ?? ""
         keyName = Self.specialKeys[event.keyCode]
             ?? (characters.isEmpty ? "Клавиша \(event.keyCode)" : characters.uppercased())
+    }
+
+    static func singleKey(from event: NSEvent) -> Self? {
+        let flags = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue)).intersection(modifierMask)
+        if event.type == .flagsChanged {
+            guard let modifier = modifier(for: event.keyCode), flags == modifier.flag else { return nil }
+        } else if !flags.isEmpty {
+            return nil
+        }
+        return Self(event: event)
     }
 
     var displayName: String {
@@ -93,22 +120,27 @@ struct KeyboardShortcut: Codable {
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else { return nil }
 
+        if modifiers == 0, let modifier = Self.modifier(for: keyCode) {
+            keyDown.type = .flagsChanged
+            keyUp.type = .flagsChanged
+            return KeyboardPress(keyDown: keyDown, keyUp: keyUp, modifiers: [], standaloneFlags: modifier.flags)
+        }
+
         var startedModifiers: [KeyboardPress.ModifierEvents] = []
         var shortcutFlags = CGEventFlags(rawValue: modifiers)
 
         for modifier in activeModifiers where !physicalFlags.contains(modifier.flag) {
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: modifier.keyCode, keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: modifier.keyCode, keyDown: false) else { return nil }
-            let modifierFlags = modifier.flag.union(modifier.leftFlag)
-            shortcutFlags.formUnion(modifier.leftFlag)
+            shortcutFlags.formUnion(modifier.deviceFlag)
             down.type = .flagsChanged
             up.type = .flagsChanged
-            startedModifiers.append(.init(flags: modifierFlags, down: down, up: up))
+            startedModifiers.append(.init(flags: modifier.flags, down: down, up: up))
         }
         keyDown.flags = shortcutFlags
         keyDown.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
         keyUp.flags = shortcutFlags
-        return KeyboardPress(keyDown: keyDown, keyUp: keyUp, modifiers: startedModifiers)
+        return KeyboardPress(keyDown: keyDown, keyUp: keyUp, modifiers: startedModifiers, standaloneFlags: [])
     }
 }
 
@@ -124,13 +156,18 @@ struct KeyboardPress {
     let keyDown: CGEvent
     let keyUp: CGEvent
     let modifiers: [ModifierEvents]
+    let standaloneFlags: CGEventFlags
 
     var modifierFlags: CGEventFlags {
-        modifiers.reduce(CGEventFlags()) { $0.union($1.flags) }
+        modifiers.reduce(standaloneFlags) { $0.union($1.flags) }
     }
 
     func start(physicalFlags: CGEventFlags, heldFlags: CGEventFlags) -> [CGEvent] {
         var flags = physicalFlags.union(heldFlags)
+        if !standaloneFlags.isEmpty {
+            keyDown.flags = flags.union(standaloneFlags)
+            return [keyDown]
+        }
         let toPress = modifiers.filter { !heldFlags.contains($0.flags) }
         return toPress.map { modifier in
             flags.formUnion(modifier.flags)
@@ -140,6 +177,10 @@ struct KeyboardPress {
     }
 
     func finish(physicalFlags: CGEventFlags, heldFlags: CGEventFlags) -> [CGEvent] {
+        if !standaloneFlags.isEmpty {
+            keyUp.flags = physicalFlags.union(heldFlags)
+            return [keyUp]
+        }
         var flags = modifierFlags.union(heldFlags)
         let toRelease = modifiers.reversed().filter { !heldFlags.contains($0.flags) }
         return [keyUp] + toRelease.map { modifier in
